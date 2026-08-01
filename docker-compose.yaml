@@ -1,0 +1,155 @@
+---
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres-airflow/${POSTGRES_DB}
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    # LocalExecutor runs each task inside a DAEMONIC multiprocessing worker, and
+    # Python refuses to let a daemonic process create children, so any task
+    # using a ProcessPoolExecutor dies with "daemonic processes are not allowed
+    # to have children". compute_fingerprints_dag needs a process pool to use
+    # more than one core, so tasks are launched as fresh interpreters (plain
+    # subprocesses, not multiprocessing children) instead. Costs ~1-2s of extra
+    # start-up per task; without it the fingerprint stage cannot run in parallel.
+    AIRFLOW__CORE__EXECUTE_TASKS_NEW_PYTHON_INTERPRETER: 'true'
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: '30'
+    PYTHONPATH: /opt/airflow
+    # DWH
+    PG_HOST: ${PG_HOST}
+    PG_PORT: ${PG_PORT}
+    PG_DB: ${PG_DB}
+    PG_USER: ${PG_USER}
+    PG_PASSWORD: ${PG_PASSWORD}
+    # S3
+    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+    AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN}
+    AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION}
+    S3_BUCKET: ${S3_BUCKET}
+    S3_PREFIX: ${S3_PREFIX}
+    CHEMBL_MAX_MOLECULES: ${CHEMBL_MAX_MOLECULES:-0}
+    CHEMBL_PAGE_LIMIT: ${CHEMBL_PAGE_LIMIT:-1000}
+    CHEMBL_MAX_CONCURRENCY: ${CHEMBL_MAX_CONCURRENCY:-8}
+    CHEMBL_RATE_LIMIT: ${CHEMBL_RATE_LIMIT:-3}
+    CHEMBL_RATE_BURST: ${CHEMBL_RATE_BURST:-5}
+    # Scope and reproducibility of the search
+    N_SOURCE_MOLECULES: ${N_SOURCE_MOLECULES:-100}
+    TOP_N: ${TOP_N:-10}
+    RANDOM_SEED: ${RANDOM_SEED:-}
+    # Memory dials, see README "Tuning" before changing these on 4 GB
+    FP_WORKERS: ${FP_WORKERS:-}
+    SIM_SOURCE_GROUPS: ${SIM_SOURCE_GROUPS:-4}
+    # Postgres connection provisioned via env so no manual UI step is needed.
+    # There is deliberately no AIRFLOW_CONN_AWS_DEFAULT: nothing uses an S3Hook,
+    # boto3 reads the AWS_* variables above directly, and an aws:// URI cannot
+    # carry AWS_SESSION_TOKEN safely (the token contains '/', '+' and '=').
+    AIRFLOW_CONN_POSTGRES_DWH: postgresql://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./src:/opt/airflow/src
+    - ./sql:/opt/airflow/sql
+    - ./notifications:/opt/airflow/notifications
+    - ./logs:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins
+    # Mounted so the test suite can be run inside the container:
+    #   docker compose exec airflow-scheduler python -m pytest /opt/airflow/tests -q
+    - ./tests:/opt/airflow/tests
+    - ./scripts:/opt/airflow/scripts
+    - ./setup.cfg:/opt/airflow/setup.cfg
+    - ./requirements-dev.txt:/opt/airflow/requirements-dev.txt
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    postgres-airflow:
+      condition: service_healthy
+    # The DWH too, not just the metadata DB: the first ingest task connects to it
+    # within seconds of the scheduler starting, and without this it races the
+    # database's own start-up and burns a retry on a run nobody is watching.
+    postgres-dwh:
+      condition: service_healthy
+
+services:
+  # Airflow metadata database
+  postgres-airflow:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres-airflow-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}"]
+      interval: 10s
+      retries: 5
+    restart: always
+
+  # DWH database (medallion: bronze / silver / gold schemas)
+  postgres-dwh:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: ${PG_USER}
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: ${PG_DB}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-dwh-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${PG_USER}"]
+      interval: 10s
+      retries: 5
+    restart: always
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username admin --password admin \
+          --firstname Admin --lastname User \
+          --role Admin --email admin@example.com || true
+        airflow variables set slack_webhook_url "${SLACK_WEBHOOK_URL}" || true
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: 'true'
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-airflow-data:
+  postgres-dwh-data:
