@@ -1,0 +1,15 @@
+# Pinned: not managed by Airflow's constraints file
+rdkit==2024.3.5
+
+# Versions resolved by the Airflow constraints file (do NOT pin these --
+# pinning them conflicts with constraints-2.9.3 and breaks the image build)
+pandas
+pyarrow
+boto3
+requests
+aiohttp
+tenacity
+psycopg2-binary
+SQLAlchemy
+
+# Dev/test tooling lives in requirements-dev.txt -- not installed in the image.

@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Secrets / env  -- NEVER commit
+.env
+docker/.env
+*.pem
+credentials
+
+# Airflow
+logs/
+plugins/
+airflow.db
+airflow.cfg
+webserver_config.py
+standalone_admin_password.txt
+
+# Local data artifacts
+*.parquet
+*.csv
+data/
+pgdata/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
