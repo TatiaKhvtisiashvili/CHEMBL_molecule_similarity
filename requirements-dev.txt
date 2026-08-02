@@ -1,0 +1,19 @@
+# Test and lint tooling. Deliberately NOT in requirements.txt: none of it is
+# needed to run the pipeline, and baking it into the Airflow image would ship
+# test dependencies to a container whose job is to execute DAGs.
+#
+# Inside the running stack (recommended -- same Python, pandas and RDKit builds
+# the DAGs use):
+#     docker compose exec airflow-scheduler python -m pip install -r /opt/airflow/requirements-dev.txt
+#     docker compose exec airflow-scheduler python -m pytest -q
+#
+# On the host, against a virtualenv that already has requirements.txt installed:
+#     pip install -r requirements-dev.txt && pytest -q
+#
+# Unpinned for the same reason as requirements.txt: pinning fights the Airflow
+# constraints file the image builds against.
+pytest
+pytest-cov
+flake8
+black
+isort
